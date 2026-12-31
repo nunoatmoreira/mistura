@@ -89,36 +89,42 @@ function status(){const{t,n}=streak(),left=pl(Math.max(1,st.goal-(st.days[iso(da
 
 /* ---------- your own tracks: a 6 second loop of each, kept in this browser ---------- */
 let tracks=[];const idb=(mode,f)=>new Promise((y,n)=>{const o=indexedDB.open('mistura',1);o.onupgradeneeded=()=>o.result.createObjectStore('tracks',{keyPath:'id'});o.onerror=()=>n(o.error);o.onsuccess=()=>{const t=o.result.transaction('tracks',mode),q=f(t.objectStore('tracks'));t.oncomplete=()=>{o.result.close();y(q?.result)};t.onerror=t.onabort=()=>{o.result.close();n(t.error)}}});
-const loadTracks=()=>idb('readonly',s=>s.getAll()).then(a=>{tracks=a||[];if(tab=='snd'&&!P)draw()}).catch(()=>{});
+const loadTracks=()=>idb('readonly',s=>s.getAll()).then(a=>{tracks=a||[];sendTracks();if(tab=='snd'&&!P)draw()}).catch(()=>{});
 function cut6(l,r){const n=Math.min(l.length,6*DSP.SR),fade=Math.min(1323,n>>2),len=n-fade;let bs=0,bv=-1;if(l.length>n)for(let s=0;s+n<=l.length;s+=22050){let v=0;for(let i=s;i<s+n;i+=16)v+=l[i]**2+r[i]**2;if(v>bv){bv=v;bs=s}}
  const f=x=>{const o=new Float32Array(len);for(let i=0;i<len;i++)o[i]=x[bs+i];for(let i=0;i<fade;i++){const a=i/fade;o[i]=x[bs+i]*Math.sqrt(a)+x[bs+len+i]*Math.sqrt(1-a)}return o};return DSP.match(DSP.mk(f(l),f(r)),.1)}
 async function addFiles(fs){const bad=[];for(const f of fs){try{if(f.size>150e6)throw 0;const c=new(window.OfflineAudioContext||window.webkitOfflineAudioContext)(2,1,DSP.SR),a=await c.decodeAudioData(await f.arrayBuffer());if(a.duration<1)throw 0;const l=a.getChannelData(0),r=a.numberOfChannels>1?a.getChannelData(1):l,b=cut6(l,r);if(DSP.rms(b)<1e-5)throw 0;const t={id:Date.now()+Math.random(),name:f.name.replace(/\.\w+$/,''),l:b.l,r:b.r};await idb('readwrite',s=>s.put(t));tracks.push(t)}catch{bad.push(f.name)}}
- draw();if(bad.length)box(`<h2>Not added</h2><p>${bad.map(esc).join(', ')} could not be used. Try a WAV or MP3 longer than one second and under 150 MB.</p><button class="go" data-close>OK</button>`)}
-const songOf=()=>DSP.song(Math.floor(Math.random()*3));
-/* names: built-in parts this game may use. mono: the game needs a single centred sound */
-function src(names,mono){const mine=st.src=='mine'||st.src=='both'&&Math.random()<.5;if(tracks.length&&!mono&&mine){const t=mid(tracks);return{l:t.l,r:t.r,n:t.l.length}}return songOf()[mid(names)]}
+ sendTracks();draw();if(bad.length)box(`<h2>Not added</h2><p>${bad.map(esc).join(', ')} could not be used. Try a WAV or MP3 longer than one second and under 150 MB.</p><button class="go" data-close>OK</button>`)}
+/* ---------- the engine runs in worker.js; call() asks it for something and returns a promise ---------- */
+let wk=null,wn=0;const wait=new Map();
+const plainly=()=>self.HANDLE?Promise.resolve():new Promise((y,n)=>{const e=document.createElement('script');e.src='worker.js';e.onload=y;e.onerror=n;document.head.append(e)}).then(()=>{HANDLE({op:'tracks',list:tracks})});
+function dead(){wk=null;const w=[...wait.values()];wait.clear();w.forEach(q=>call(q.m).then(q.y,q.n))}
+try{wk=new Worker('worker.js');wk.onmessage=e=>{const q=wait.get(e.data.n);if(!q)return;wait.delete(e.data.n);e.data.x?q.n(Error(e.data.x)):q.y(e.data.r)};wk.onerror=e=>{e.preventDefault?.();dead()}}catch{wk=null}
+function call(m){if(!wk)return plainly().then(()=>HANDLE(m)[0]);return new Promise((y,n)=>{const id=++wn;wait.set(id,{y,n,m});wk.postMessage({...m,n:id})})}
+const sendTracks=()=>call({op:'tracks',list:tracks.map(t=>({l:t.l,r:t.r}))}).catch(()=>{});
 
 /* ---------- playback: all versions of a sound run together, so switching never loses the place ---------- */
-let ac,A=null,job=0,forced=false,primed=false;
+let ac,A=null,job=0,forced=false,fails=0,primed=false;
 function wav(b,loop=1){const n=b.n*loop,v=new DataView(new ArrayBuffer(44+n*4)),w=(o,t)=>[...t].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));w(0,'RIFF');v.setUint32(4,36+n*4,true);w(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,2,true);v.setUint32(24,DSP.SR,true);v.setUint32(28,DSP.SR*4,true);v.setUint16(32,4,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,n*4,true);
  for(let i=0;i<n;i++){v.setInt16(44+i*4,DSP.clamp(b.l[i%b.n],-1,1)*32767,true);v.setInt16(46+i*4,DSP.clamp(b.r[i%b.n],-1,1)*32767,true)}return URL.createObjectURL(new Blob([v.buffer],{type:'audio/wav'}))}
 const mkA=()=>{const a=new Audio();a.setAttribute('playsinline','');a.loop=true;return a},hum=mkA(),spk=mkA(),quiet=wav(DSP.mk(new Float32Array(22050)));hum.src=quiet;spk.src=quiet;
 /* iPhones mute live web audio in silent mode; a playing <audio> element lifts that, so a silent one runs alongside */
-function unlock(){try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch{}if(!ac)try{ac=new(window.AudioContext||window.webkitAudioContext)();const s=ac.createBufferSource();s.buffer=ac.createBuffer(1,1,ac.sampleRate);s.connect(ac.destination);s.start()}catch{ac=null}
- if(ac&&ac.state!='running')ac.resume().catch(()=>{});if(!primed){primed=true;spk.play().then(()=>{if(!A)spk.pause()}).catch(()=>{primed=false})}}
+function unlock(e){const b=e?.target?.closest?.('button');if(e?.type&&!P&&!(b&&(['daily','game','hear','out','phone'].some(k=>k in b.dataset))))return;try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch{}if(!ac)try{ac=new(window.AudioContext||window.webkitAudioContext)();const s=ac.createBufferSource();s.buffer=ac.createBuffer(1,1,ac.sampleRate);s.connect(ac.destination);s.start()}catch{ac=null}
+ if(ac&&ac.state!='running')ac.resume().catch(()=>{});if(hum.paused)hum.play().catch(()=>{});if(!primed){primed=true;spk.play().then(()=>{if(!A)spk.pause()}).catch(()=>{primed=false})}}
 for(const e of['touchend','click'])document.addEventListener(e,unlock,true);
 const isFile=()=>st.out=='file'||forced||!ac;
 const moving=async()=>{if(!ac)return false;for(let i=0;i<15;i++){const t=ac.currentTime;await new Promise(r=>setTimeout(r,40));if(ac.state=='running'&&ac.currentTime>t)return true}return false};
-function voice(b,at,on){const f=ac.createBuffer(2,b.n,DSP.SR);f.copyToChannel(b.l,0);f.copyToChannel(b.r,1);const s=ac.createBufferSource(),g=ac.createGain();s.buffer=f;s.loop=true;g.gain.value=on?1:0;s.connect(g).connect(ac.destination);s.start(ac.currentTime+.01,((at%f.duration)+f.duration)%f.duration);return{s,g}}
-const fadeV=(v,to)=>{const t=ac.currentTime;v.g.gain.cancelScheduledValues(t);v.g.gain.setTargetAtTime(to,t,.008)},endV=v=>{fadeV(v,0);setTimeout(()=>{try{v.s.stop()}catch{}v.g.disconnect()},120)};
-function halt(){job++;if(A?.v)A.v.forEach(endV);A=null;spk.pause();hum.pause();mark()}
-async function startAll(vars,i){halt();const me=job;unlock();hum.play().catch(()=>{});A={vars,i,v:null,url:[]};mark();
- if(!isFile()&&!(ac.state=='running'||await moving())){if(me!=job)return;forced=true}if(me!=job)return;
- if(isFile())return fileTo(A.i,0);A.t0=ac.currentTime+.01;A.v=vars.map((x,k)=>voice(x.buf,0,k==A.i))}
+/* Buffers are filled first and started together on one clock time, so every version sits on the same sample */
+function voice(b){const f=ac.createBuffer(2,b.n,DSP.SR);f.copyToChannel(b.l,0);f.copyToChannel(b.r,1);const s=ac.createBufferSource(),g=ac.createGain();s.buffer=f;s.loop=true;g.gain.value=0;s.connect(g).connect(ac.destination);return{s,g,d:f.duration}}
+const fadeV=(v,to,t=ac.currentTime)=>{v.g.gain.cancelScheduledValues(t);v.g.gain.setTargetAtTime(to,t,.006)},endV=(v,t=ac.currentTime)=>{fadeV(v,0,t);setTimeout(()=>{try{v.s.stop()}catch{}v.g.disconnect()},200)};
+function halt(){job++;if(A?.v)A.v.forEach(v=>endV(v));A=null;spk.pause();mark()}
+const rest=()=>{halt();hum.pause()};
+async function startAll(vars,i){halt();const me=job;unlock();A={vars,i,v:null,url:[]};mark();
+ if(!isFile()&&!(ac.state=='running'||await moving())){if(me!=job)return;forced=true;fails++;try{ac.close()}catch{}ac=null}if(me!=job)return;
+ if(isFile()){if(fails<3&&st.out!='file')forced=false;return fileTo(A.i,0)}fails=0;const v=vars.map(x=>voice(x.buf)),t=ac.currentTime+.05;v.forEach((x,k)=>{x.s.start(t);if(k==A.i)fadeV(x,1,t)});A.t0=t;A.v=v}
 async function fileTo(i,pos){const a=A,me=job;spk.src=a.url[i]||=wav(a.vars[i].buf,2);try{spk.currentTime=pos}catch{}try{await spk.play();if(me==job&&pos)spk.currentTime=pos}catch(e){if(me==job&&e.name!='AbortError'){halt();help(true)}}}
-const pos=()=>{const d=A.vars[0].buf.n/DSP.SR;return A.v?(ac.currentTime-A.t0)%d:spk.currentTime%d};
-function sel(i){if(!A)return;const p=pos();A.i=i;if(A.v)A.v.forEach((v,k)=>fadeV(v,k==i?1:0));else if(isFile())fileTo(i,p);mark()}
-function swap(i,buf){if(!A)return;A.vars[i].buf=buf;if(A.v){const o=A.v[i];A.v[i]=voice(buf,ac.currentTime+.01-A.t0,false);if(A.i==i)fadeV(A.v[i],1);endV(o)}else{URL.revokeObjectURL(A.url[i]);A.url[i]=null;if(A.i==i)fileTo(i,pos())}}
+const pos=()=>{const d=A.vars[0].buf.n/DSP.SR;return A.v?Math.max(0,ac.currentTime-A.t0)%d:spk.currentTime%d};
+function sel(i){if(!A)return;const p=pos();A.i=i;if(A.v)A.v.forEach((v,k)=>fadeV(v,k==i?1:0));else fileTo(i,p);mark()}
+function swap(i,buf){if(!A)return;A.vars[i].buf=buf;if(A.v){const o=A.v[i],n=voice(buf),t=ac.currentTime+.03;n.s.start(t,Math.max(0,t-A.t0)%n.d);A.v[i]=n;if(A.i==i)fadeV(n,1,t);endV(o,t)}else{URL.revokeObjectURL(A.url[i]);A.url[i]=null;if(A.i==i)fileTo(i,pos())}}
 function mark(){const i=A?A.i:P?.i;document.querySelectorAll('.ab button').forEach((b,k)=>b.setAttribute('aria-pressed',k==i));document.querySelectorAll('.op.big button').forEach((b,k)=>b.classList.toggle('on',!!A&&k==i));const p=$('.pp');if(p){p.innerHTML=`<svg viewBox="0 0 24 24">${A?'<path d="M5 3h5v18H5zM14 3h5v18h-5z"/>':'<path d="M6 3l15 9-15 9z"/>'}</svg>`;p.setAttribute('aria-label',A?'Pause':'Play')}}
 
 /* ---------- pages ---------- */
@@ -141,25 +147,28 @@ function me(){const s=streak(),d0=-28-((new Date().getDay()+6)%7),sum=GAMES.redu
  <h2>Accuracy by game</h2>${GAMES.filter(g=>G(g.id)[3]).map(g=>{const v=G(g.id),p=Math.round(v[2]/v[3]*100);return[p,`<div class="bar" style="--f:var(--${g.c})"><span>${g.t}</span><i><b style="width:${p}%"></b></i><em>${p}%</em></div>`]}).sort((a,b)=>a[0]-b[0]).map(x=>x[1]).join('')||'<p class="dimp">Your results show up here after your first question.</p>'}
  <h2>Sets a day to keep the streak</h2>${seg('goal',[[1,'1'],[2,'2'],[3,'3']])}
  <h2>On your iPhone</h2><ul>${sa?'':'<li>In Safari, tap Share, then Add to Home Screen. Train from that icon, because it keeps its own progress.</li>'}<li>Use headphones. Phone speakers have no lows and almost no stereo.</li><li>If Mono Audio is on in Settings, Accessibility, Audio & Visual, the panning games cannot work.</li><li>If a game is silent, open it and tap No sound?</li></ul><p>${offline||'Saving the app for offline use...'}</p>
- <h2>Backup</h2><p class="dimp">Progress lives only on this device. Copy a backup now and then and keep it in Notes. Your tracks are not part of it.</p><div class="seg"><button data-copy>Copy backup</button><button data-restore>Restore backup</button></div><button class="txt" data-reset>Reset all progress</button></div>`}
+ <h2>Sound check</h2><p class="dimp">Runs the engine on this device and compares it with the correct values.</p><div class="seg"><button data-phone>Check this device</button></div>
+ <h2>Backup</h2><p class="dimp">Progress lives only on this device. Copy a backup now and then and keep it in Notes. Your tracks are not part of it.</p><div class="seg"><button data-copy>Copy backup</button><button data-restore>Restore backup</button></div><button class="txt" data-reset>Reset all progress</button><p class="dimp" style="font-size:14px">Version 2</p></div>`}
 
 /* ---------- a set of questions ---------- */
 function begin(list){P={list,k:0,right:0,ups:[],next:null};document.body.style.overflow='hidden';$('#play').hidden=false;ask()}
 const daily=()=>{const by=c=>GAMES.filter(g=>g.c==c).map(g=>[g,G(g.id)[4],Math.random()]).sort((a,b)=>a[1]<b[1]?-1:a[1]>b[1]?1:a[2]-b[2]).map(x=>x[0].id),[a,b]=by('eq');return[a,by('spa')[0],by('lev')[0],by('dyn')[0],b].flatMap(x=>[x,x])};
-const build=k=>{const g=byId[P.list[k]],L=G(g.id)[0];return{g,L,...g.make(L,src,songOf)}};
-function ask(){halt();clearTimeout(P.timer);P.q=null;P.done=false;const g=byId[P.list[P.k]],el=$('#play');el.style.setProperty('--f',`var(--${g.c})`);
- el.innerHTML=`<div class="w">${head(g)}<div class="ld">Setting up the sound...</div></div>`;el.scrollTop=0;const me=P;
- setTimeout(()=>{if(P!=me)return;P.q=P.next?.k==P.k?P.next.q:build(P.k);P.next=null;P.v=structuredClone(P.q.init);P.i=P.q.start;P.touched=false;ed=0;view();startAll(P.q.vars,P.i);if(P.q.secs){P.timer=setTimeout(()=>check(true),P.q.secs*1000+400)}},40)}
+const build=async k=>{const g=byId[P.list[k]];return{g,...await call({op:'make',g:g.id,L:G(g.id)[0],src:st.src})}};
+async function ask(){halt();clearTimeout(P.timer);P.q=null;P.done=false;const me=P,k=P.k,g=byId[P.list[k]],el=$('#play');el.style.setProperty('--f',`var(--${g.c})`);
+ el.innerHTML=`<div class="w">${head(g)}<div class="ld">Setting up the sound...</div></div>`;el.scrollTop=0;let q;
+ try{const n=P.next;P.next=null;q=n?.k==k?await n.q:null;if(!q||q.L!=G(g.id)[0])q=await build(k)}catch(e){if(P==me)box(`<h2>This sound could not be made</h2><p>${esc(e?.message||e)}</p><button class="go" data-bye>Back to the desk</button>`);return}
+ if(P!=me||P.k!=k)return;P.q=q;P.v=structuredClone(q.init);P.i=q.start;P.touched=false;ed=0;view();startAll(q.vars,P.i);if(q.secs)P.timer=setTimeout(()=>check(true),q.secs*1000+400);
+ if(k+1<P.list.length){P.next={k:k+1,q:build(k+1)};P.next.q.catch(()=>{})}}
 const head=g=>`<div class="pr"><button data-quit aria-label="Leave">×</button><i role="progressbar" aria-label="Progress" aria-valuenow="${P.k}" aria-valuemax="${P.list.length}"><b style="width:${P.k/P.list.length*100}%"></b></i><span>Level ${G(g.id)[0]}</span></div><div class="hd_"><span class="tape">${g.t}</span>${P.done?'':`<p>${g.how}</p>`}</div>`;
 function view(){const q=P.q,c=q.ctl,D=P.done,el=$('#play .w'),ab=c.k=='ab';
  el.innerHTML=head(q.g)+`${q.secs&&!D?`<div class="tm"><b style="animation-duration:${q.secs}s"></b></div>`:''}<div class="sw" ${ab?'style="grid-template-columns:1fr"':''}><button class="pp"></button>${ab?'':`<div class="ab">${q.vars.map((v,i)=>`<button data-var="${i}">${v.name}</button>`).join('')}</div>`}</div>
  <div class="ctl">${ab?(c.show?`<svg class="gr" id="gr"></svg>`:'')+`<div class="op big" style="${c.show?'margin-top:12px':''}">${q.vars.map((v,i)=>`<button data-opt="${i}" ${c.show?'style="min-height:88px;font-size:36px"':''}>${v.name}<small></small></button>`).join('')}</div>`:''}
  ${c.k=='pick'?(D&&c.curve?'<svg class="gr" id="gr" style="margin-bottom:12px"></svg>':'')+`<div class="op">${c.o.map((t,i)=>`<button data-opt="${i}">${t}</button>`).join('')}</div>`:''}
  ${c.k=='freq'||c.k=='eq'||c.k=='field'?`<svg class="gr" id="gr" tabindex="0" role="${c.k=='eq'?'application':'slider'}" aria-label="${c.k=='freq'?'Frequency':c.k=='eq'?'EQ curve. Tab moves between points, arrow keys move the point':'Position'}"></svg><p class="val" id="val"></p>`:''}
- ${c.k=='sliders'?c.params.map(p=>`<div class="sl"><div><label for="s_${p.id}">${p.label}</label><span><b id="b_${p.id}"></b>${D?`<em>Target ${p.fmt(c.truth[p.id])}</em>`:''}</span></div><input type="range" id="s_${p.id}" data-p="${p.id}" min="0" max="${p.opts.length-1}" step="1" value="${p.opts.indexOf(P.v[p.id])}"></div>`).join(''):''}</div>
+ ${c.k=='sliders'?c.params.map(p=>`<div class="sl"><div><label for="s_${p.id}">${p.label}</label><span><b id="b_${p.id}"></b>${D?`<em>Target ${p.txt[p.opts.indexOf(c.truth[p.id])]}</em>`:''}</span></div><input type="range" id="s_${p.id}" data-p="${p.id}" min="0" max="${p.opts.length-1}" step="1" value="${p.opts.indexOf(P.v[p.id])}"></div>`).join(''):''}</div>
  <div class="ft">${D?`<div class="fb" role="status"><b>${P.res.ok?mid(['Right','Good ears','You heard it']):P.late&&!P.touched?'Out of time':'Not this time'}${P.up?`. Level ${P.up}!`:''}</b><span>${P.res.text}</span></div><button class="go" data-next>Continue</button>`:`<button class="go" data-check disabled>Check</button><button class="txt" data-nosound>No sound?</button>`}</div>`;
  marks();paint();mark();if(D)$('[data-next]').focus({preventScroll:true})}
-function marks(){const c=P.q.ctl,D=P.done;document.querySelectorAll('[data-opt]').forEach((b,i)=>b.className=D?(i==c.truth?'yes':i==P.v?'no':''):i==P.v?'sel':'');const k=$('[data-check]');if(k)k.disabled=!P.touched;if(c.k=='sliders')for(const p of c.params)$('#b_'+p.id).textContent=p.fmt(P.v[p.id]);mark()}
+function marks(){const c=P.q.ctl,D=P.done;document.querySelectorAll('[data-opt]').forEach((b,i)=>b.className=D?(i==c.truth?'yes':i==P.v?'no':''):i==P.v?'sel':'');const k=$('[data-check]');if(k)k.disabled=!P.touched;if(c.k=='sliders')for(const p of c.params)$('#b_'+p.id).textContent=p.txt[p.opts.indexOf(P.v[p.id])];mark()}
 
 /* ---------- drawing the answer ---------- */
 let ed=0;const GH=230,lg=Math.log2,ax=c=>c.k=='freq'?[c.lo,c.hi]:[40,16000];
@@ -177,36 +186,41 @@ function field(s,c,W,D){const cx=W/2,cy=GH-34,R=Math.min(W/2-26,GH-60);let h='';
  h+=`<circle cx="${cx}" cy="${cy}" r="17" fill="#f3e9cf"/><path d="M${cx-5} ${cy-15}L${cx} ${cy-25}L${cx+5} ${cy-15}Z" fill="#f3e9cf"/><rect x="${cx-22}" y="${cy-7}" width="8" height="15" rx="4" fill="#f3e9cf"/><rect x="${cx+14}" y="${cy-7}" width="8" height="15" rx="4" fill="#f3e9cf"/>`;
  if(c.mode!='far')h+=`<text x="${cx-R}" y="${GH-8}" text-anchor="middle">Left</text><text x="${cx+R}" y="${GH-8}" text-anchor="middle">Right</text>`;else h+=`<text x="${cx}" y="${cy-R-8}" text-anchor="middle">Far</text>`;
  const dots=(v,f,e='')=>(c.mode=='width'?[-1,1]:[1]).map(k=>{const[x,y]=at(v,k);return`<circle cx="${x}" cy="${y}" r="14" fill="${f}" ${e}/>`}).join('');if(D)h+=dots(c.truth,'var(--lev)');h+=dots(P.v,D?'none':'var(--f)',D?'stroke="var(--f)" stroke-width="4" stroke-dasharray="6 5"':'stroke="#082a2e" stroke-width="4"');
- s.innerHTML=h;$('#val').textContent=P.touched||D?c.lab(P.v)[0].toUpperCase()+c.lab(P.v).slice(1):'Drag to where you hear it';s.setAttribute('aria-valuetext',c.lab(P.v));s.setAttribute('aria-valuenow',P.v)}
-let rt;function moved(){P.touched=true;const k=$('[data-check]');if(k)k.disabled=false;paint();if(P.q.yours){clearTimeout(rt);const me=P,q=P.q;rt=setTimeout(()=>{if(P!=me||P.q!=q)return;const b=q.yours(P.v);if(A)swap(1,b);else q.vars[1].buf=b},70)}}
+ s.innerHTML=h;$('#val').textContent=P.touched||D?c.lab[P.v][0].toUpperCase()+c.lab[P.v].slice(1):'Drag to where you hear it';s.setAttribute('aria-valuetext',c.lab[P.v]);s.setAttribute('aria-valuenow',P.v)}
+/* While you drag, only the newest position is rendered; older ones are skipped */
+let rBusy=false,rNext=false;async function rerender(){if(rBusy){rNext=true;return}rBusy=true;const me=P,q=P.q;try{const b=await call({op:'yours',id:q.id,v:structuredClone(P.v)});if(P==me&&P.q==q){if(A&&A.vars==q.vars)swap(1,b);else q.vars[1].buf=b}}catch{}rBusy=false;if(rNext){rNext=false;if(P?.q?.mine)rerender()}}
+function moved(){P.touched=true;const k=$('[data-check]');if(k)k.disabled=false;paint();if(P.q.mine)rerender()}
 function drag(e,first){const s=$('#gr'),c=P?.q?.ctl;if(!s||!c||P.done)return;const r=s.getBoundingClientRect(),W=r.width,x=DSP.clamp(e.clientX-r.left,0,W),y=e.clientY-r.top;
  if(c.k=='freq'){P.v=DSP.clamp(c.lo*(c.hi/c.lo)**(x/W),c.lo,c.hi)}
  else if(c.k=='eq'){const f=40*400**(x/W);if(first){const X=b=>lg(b.f/40)/lg(400)*W,Y=b=>GH/2-10-b.g/15*(GH/2-26);let m=1e9;P.v.forEach((b,i)=>{const d=(X(b)-x)**2+.3*(Y(b)-y)**2;if(d<m){m=d;ed=i}})}P.v[ed].f=DSP.clamp(f,45,14000);P.v[ed].g=DSP.clamp(Math.round((GH/2-10-y)/(GH/2-26)*30)/2,-15,15)}
  else if(c.k=='field'){const cx=W/2,cy=GH-34,R=Math.min(W/2-26,GH-60),dx=e.clientX-r.left-cx,dy=cy-y,st5=v=>Math.round(v/5)*5;if(c.mode=='far')P.v=st5(DSP.clamp((dy-34)/(R-34)*100,0,100));else{const a=Math.atan2(dx,Math.max(dy,0))/(Math.PI/2)*100;P.v=st5(c.mode=='pan'?DSP.clamp(a,-100,100):Math.abs(DSP.clamp(a,-100,100)))}}else return;moved()}
 let held=false;document.addEventListener('pointerdown',e=>{if(e.target.closest?.('#gr')&&P&&!P.done){held=true;e.preventDefault();$('#gr').setPointerCapture?.(e.pointerId);drag(e,true)}});document.addEventListener('pointermove',e=>{if(held)drag(e)});for(const t of['pointerup','pointercancel'])document.addEventListener(t,()=>held=false);
 
-function check(late){if(!P?.q||P.done||!late&&!P.touched)return;clearTimeout(P.timer);const q=P.q,v=G(q.g.id);P.done=true;P.late=late;P.res=late&&!P.touched?{ok:false,text:q.judge(P.v).text.replace(/ You were [^.]*(\.\d[^.]*)?\./,'')}:q.judge(P.v);P.up=0;
- v[3]++;v[4]=iso(day());if(P.res.ok){v[2]++;P.right++;v[1]++;if(v[1]>=NEED){if(v[0]<10){v[0]++;v[1]=0;P.up=v[0];P.ups.push([q.g.t,v[0]])}else v[1]=NEED}}else v[1]=Math.max(0,v[1]-1);save();view();
- const k=P.k+1,me=P;if(k<P.list.length)setTimeout(()=>{if(P==me&&P.k==k-1)P.next={k,q:build(k)}},350)}
-function next(){P.k++;if(P.k<P.list.length)return ask();halt();const t=iso(day()),was=st.hit[t];st.days[t]=(st.days[t]||0)+1;if(st.days[t]>=st.goal)st.hit[t]=1;save();const s=streak(),left=st.goal-st.days[t];P.over=true;
+async function check(late){if(!P?.q||P.done||!late&&!P.touched)return;clearTimeout(P.timer);const me=P,q=P.q,v=G(q.g.id);P.done=true;let j;try{j=await call({op:'judge',id:q.id,v:P.v})}catch{if(P==me)P.done=false;return}if(P!=me)return;P.late=late;P.res=late&&!P.touched?{ok:false,text:j.text.replace(/ You were [^.]*(\.\d[^.]*)?\./,'')}:j;P.up=0;
+ v[3]++;v[4]=iso(day());if(P.res.ok){v[2]++;P.right++;v[1]++;if(v[1]>=NEED){if(v[0]<10){v[0]++;v[1]=0;P.up=v[0];P.ups.push([q.g.t,v[0]])}else v[1]=NEED}}else v[1]=Math.max(0,v[1]-1);save();view()}
+function next(){if(!P.res)return;P.res=null;P.k++;if(P.k<P.list.length)return ask();halt();const t=iso(day()),was=st.hit[t];st.days[t]=(st.days[t]||0)+1;if(st.days[t]>=st.goal)st.hit[t]=1;save();const s=streak(),left=st.goal-st.days[t];P.over=true;
  $('#play').innerHTML=`<div class="w"><div class="ctl"><h2 style="font-size:40px">${P.right} of ${P.list.length} right</h2><p class="dimp" style="margin-bottom:18px;font-size:17px">${!was&&st.hit[t]?`That's today done. Your streak is ${pl(s.n,'day')}.`:st.hit[t]?'A bonus on top of today\'s goal.':`${pl(left,'more set')} today to keep the streak.`}</p>${P.ups.map(([n,l])=>`<div class="trk"><span class="tape" style="flex:none">${n}</span><span style="text-align:right;font-weight:700">Level ${l}</span></div>`).join('')}</div><div class="ft"><button class="go" data-home>Back to the desk</button></div></div>`}
-function leave(){halt();clearTimeout(P?.timer);P=null;$('#play').hidden=true;$('#play').innerHTML='';document.body.style.overflow='';draw()}
+function leave(){rest();clearTimeout(P?.timer);P=null;$('#play').hidden=true;$('#play').innerHTML='';document.body.style.overflow='';draw()}
 function box(h){const d=$('#dlg');d.innerHTML=h;if(!d.open)d.showModal()}
 function help(bad){box(`<h2>${bad?'Your phone blocked the sound':'No sound?'}</h2><p>Turn the volume up, switch silent mode off and check where your headphones are connected. Then try both buttons. The last one you play stays selected.</p><button class="go" style="--f:var(--lev)" data-out="live">Play test, output 1</button><button class="go" style="--f:var(--spa)" data-out="file">Play test, output 2</button><button class="txt" data-close>Done</button>`)}
 
+async function phone(b){b.disabled=true;b.textContent='Checking...';let t,x;try{t=await call({op:'test'})}catch(e){x=e}const live=await moving(),l=t?t.list.map(([n,g,w,ok,u])=>`${ok?'OK':'WRONG'}: ${n} ${g.toFixed(1)} ${u}, should be ${w.toFixed(1)} ${u}`):['The engine did not run: '+esc(x?.message||x)];
+ l.push(`${live?'OK':'WRONG'}: live sound ${live?'is running':'does not start'}${ac?` at ${ac.sampleRate} Hz`:''}`,`Output ${st.out=='file'?2:1}, ${wk?'separate engine':'engine shares the screen'}`,t?`One reverb took ${t.ms} ms`:'','Version 2');b.disabled=false;b.textContent='Check this device';rest();
+ box(`<h2>${t&&live&&t.list.every(v=>v[3])?'Everything works':'Something is wrong'}</h2><p id="rep" style="-webkit-user-select:text;user-select:text">${l.filter(Boolean).join('<br>')}</p><button class="go" style="--f:var(--lev)" data-report>Copy report</button><button class="txt" data-close>Done</button>`)}
+
 /* ---------- input ---------- */
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b||b.disabled)return;const d=b.dataset,has=k=>k in d;
- if(has('tab')){halt();tab=d.tab;draw();scrollTo(0,0)}else if(has('daily'))begin(daily());else if(has('game'))begin(Array(6).fill(d.game));
+ if(has('tab')){rest();tab=d.tab;draw();scrollTo(0,0)}else if(has('daily'))begin(daily());else if(has('game'))begin(Array(6).fill(d.game));
  else if(b.classList.contains('pp')){if(A){P.i=A.i;halt()}else startAll(P.q.vars,P.i)}
  else if(has('var')){P.i=+d.var;if(A)sel(P.i);else startAll(P.q.vars,P.i)}
  else if(has('opt')){const i=+d.opt;if(P.q.ctl.k=='ab'){P.i=i;if(A)sel(i);else startAll(P.q.vars,i)}if(!P.done){P.v=i;P.touched=true;marks()}}
  else if(has('check'))check();else if(has('next'))next();else if(has('home'))leave();
  else if(has('quit')){if(!P.k&&!P.done)leave();else box('<h2>Leave this set?</h2><p>Your answers so far count towards your levels, but the set won\'t count for today.</p><button class="go" data-close>Keep going</button><button class="txt" data-bye>Leave</button>')}
- else if(has('bye')){$('#dlg').close();leave()}else if(has('close')){$('#dlg').close();if(!P)halt()}else if(has('nosound'))help();
+ else if(has('bye')){$('#dlg').close();leave()}else if(has('close')){$('#dlg').close();if(!P)rest()}else if(has('nosound'))help();else if(has('phone'))phone(b);else if(has('report'))navigator.clipboard.writeText($('#rep').innerText).then(()=>{b.textContent='Copied'},()=>{b.textContent='Select the text to copy it'});
  else if(has('out')){forced=false;st.out=d.out;save();startAll(P?.q?P.q.vars:[{buf:DSP.song(0).mix}],P?.q?P.i:0)}
  else if(has('set')){st[d.set]=d.set=='goal'?+d.v:d.v;if(d.set=='goal'&&(st.days[iso(day())]||0)>=st.goal)st.hit[iso(day())]=1;save();draw()}
  else if(has('add'))$('#file').click();else if(has('hear')){const on=b.textContent=='Stop';halt();snd();if(!on){const t=tracks[+d.hear];startAll([{buf:{l:t.l,r:t.r,n:t.l.length}}],0);document.querySelector(`[data-hear="${d.hear}"]`).textContent='Stop'}}
- else if(has('del')){halt();const t=tracks.splice(+d.del,1)[0];idb('readwrite',s=>s.delete(t.id)).catch(()=>{});draw()}
+ else if(has('del')){halt();const t=tracks.splice(+d.del,1)[0];idb('readwrite',s=>s.delete(t.id)).catch(()=>{});sendTracks();draw()}
  else if(has('copy')){const t=btoa(JSON.stringify(st));navigator.clipboard.writeText(t).then(()=>{b.textContent='Copied'},()=>box(`<h2>Copy this text</h2><textarea readonly>${t}</textarea><button class="txt" data-close>Done</button>`))}
  else if(has('restore'))box('<h2>Restore a backup</h2><p id="bkm">Paste the backup text. It is combined with the progress already here.</p><textarea id="bk" aria-label="Backup text"></textarea><button class="go" data-merge>Restore</button><button class="txt" data-close>Cancel</button>');
  else if(has('merge')){let o;try{o=JSON.parse(atob($('#bk').value.trim()))}catch{}if(o?.v!=1||!o.g)$('#bkm').textContent='That is not a complete Mistura backup. Copy the whole text and try again.';else{o=clean(o);for(const g of GAMES){const a=G(g.id),c=o.g[g.id];if(c&&(c[0]>a[0]||c[0]==a[0]&&c[3]>a[3]))st.g[g.id]=c}for(const k of['days','hit'])for(const q in o[k])st[k][q]=Math.max(st[k][q]||0,o[k][q]);save();$('#dlg').close();draw()}}
@@ -220,9 +234,9 @@ document.addEventListener('keydown',e=>{if(!P?.q||P.over||$('#dlg').open||e.meta
  else if(e.target.id=='gr'&&!P.done){const m={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,1],ArrowDown:[0,-1]}[e.key];if(e.key=='Tab'&&c.k=='eq'&&!e.shiftKey&&ed<P.v.length-1){e.preventDefault();ed++;paint();return}if(!m)return;e.preventDefault();
   if(c.k=='freq')P.v=DSP.clamp(P.v*2**((m[0]+m[1])/12),c.lo,c.hi);else if(c.k=='eq'){const b=P.v[ed];b.f=DSP.clamp(b.f*2**(m[0]/12),45,14000);b.g=DSP.clamp(b.g+m[1]/2,-15,15)}else P.v=DSP.clamp(P.v+5*(m[0]+m[1]),c.lo,c.hi);moved()}});
 document.addEventListener('keyup',e=>{if(e.key==' '&&P)e.preventDefault()});
-document.addEventListener('visibilitychange',()=>{if(document.hidden){if(A&&P)P.i=A.i;halt()}else if(!P)draw()});addEventListener('resize',()=>P&&paint());
+document.addEventListener('visibilitychange',()=>{if(document.hidden){if(A&&P)P.i=A.i;rest();fails=0;forced=false}else if(!P)draw()});addEventListener('resize',()=>P&&paint());
 document.addEventListener('contextmenu',e=>{if(e.target.closest?.('#gr'))e.preventDefault()});
-draw();loadTracks();navigator.storage?.persist?.().catch(()=>{});
+call({op:'warm'}).catch(()=>{});draw();loadTracks();navigator.storage?.persist?.().catch(()=>{});
 const off=t=>{offline=t;if(!P&&tab=='me')me()};if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').then(()=>navigator.serviceWorker.ready).then(()=>off('Ready to use offline.')).catch(()=>off('Offline use needs the Home Screen version, opened from its own web address.'));else off('Offline use needs the Home Screen version, opened from its own web address.');
 }
 </script>
