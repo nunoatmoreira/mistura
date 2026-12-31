@@ -12,7 +12,7 @@ const bufs = bs => [...new Set(bs.flatMap(b => [b.l.buffer, b.r.buffer]))];
 const level = (a, b) => 20 * Math.log10(D.rms(a) / D.rms(b));
 const ops = {
   tracks: m => { tracks = m.list.map(t => ({ l: t.l, r: t.r, n: t.l.length })); return [true]; },
-  make: m => { const t = Date.now(), q = GAMES.find(g => g.id == m.g).make(m.L, source(m.src), songOf), id = ++qn; qs.set(id, q); if (qs.size > 6) qs.delete(qs.keys().next().value);
+  make: m => { const t = Date.now(), q = GAMES.find(g => g.id == m.g).make(m.L, source(m.src), songOf, m.spk), id = ++qn; qs.set(id, q); if (qs.size > 6) qs.delete(qs.keys().next().value);
     return [{ id, L: m.L, vars: q.vars, start: q.start, secs: q.secs, init: q.init, ctl: plain(q.ctl), mine: !!q.yours, ms: Date.now() - t }, bufs(q.vars.map(v => v.buf))]; },
   yours: m => { const b = qs.get(m.id).yours(m.v); return [b, bufs([b])]; },
   judge: m => [qs.get(m.id).judge(m.v)],

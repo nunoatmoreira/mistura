@@ -49,9 +49,16 @@ function wet(b, { t60, pre = 0, damp = .35 }) { const n = b.n, out = [], D = Mat
   return mk(out[0].map(v => v * .09), out[1].map(v => v * .09)); }
 const reverb = (b, o) => { const w = wet(b, o); return add([b, gain(match(w, b), dB(o.mix))]); };
 function echo(b, ms, fb, mix) { const d = Math.round(ms / 1000 * SR); return each(b, x => { const y = Float32Array.from(x), n = x.length; let g = mix; for (let k = 1; g > .02 && k < 12; k++, g *= fb) for (let i = 0; i < n; i++) y[i] += g * x[(((i - k * d) % n) + n) % n]; return y; }); }
+/* Catches peaks past full scale smoothly; leaves everything else untouched */
+const limit = b => { if (peak(b) <= .98) return b; const y = comp(b, { th: -.6, ratio: 1000, att: .3, rel: 60, look: 1.5 }); return each(y, x => x.map(v => clamp(v, -.98, .98))); };
 const pan = (b, p) => { const a = (clamp(p, -1, 1) + 1) * Math.PI / 4, L = Math.cos(a) * Math.SQRT2, R = Math.sin(a) * Math.SQRT2; return mk(b.l.map(v => v * L), b.r.map(v => v * R)); };
 /* Farther away: quieter direct sound, less treble, more room, shorter gap before the room */
-function far(b, d) { const dry = gain(eq(b, [{ t: 'highcut', f: 18000 * (1 - .82 * d), q: .6 }]), dB(-13 * d)); return add([dry, gain(match(wet(b, { t60: 1.5, pre: 38 * (1 - d), damp: .4 }), b), dB(-30 + 24 * d ** .7))]); }
+const turn = (b, d) => each(b, x => { const n = x.length, y = new Float32Array(n), k = ((d % n) + n) % n; y.set(x.subarray(0, n - k), k); y.set(x.subarray(n - k), 0); return y; });
+/* room: the sound's reverb with no gap, made once with farRoom() so that dragging stays quick */
+const farRoom = b => match(wet(b, { t60: 1.5, damp: .4 }), b);
+function far(b, d, room = farRoom(b)) { const dry = gain(eq(b, [{ t: 'highcut', f: 18000 * (1 - .86 * d), q: .6 }]), dB(-16 * d)); return add([dry, gain(turn(room, Math.round(.038 * (1 - d) * SR)), dB(-32 + 28 * d ** .7))]); }
+/* What is left through a phone's own speaker, which has almost nothing under 350 Hz */
+const phone = b => eq(b, [{ t: 'lowcut', f: 350, q: .54 }, { t: 'lowcut', f: 350, q: 1.3 }]);
 
 /* ---------- built-in loops ---------- */
 const rand = s => () => { s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
@@ -87,6 +94,6 @@ function song(k) { if (cache[k]) return cache[k]; const s = SONGS[k], beat = 60 
   const o = {}, lv = { drums: .1, bass: .085, keys: .07, lead: .05, hits: .05, noise: .1 }; for (const z in S) o[z] = match(mk(S[z]), lv[z]);
   o.mix = match(add([o.drums, o.bass, o.keys, o.lead]), .1); return cache[k] = o; }
 
-const api = { SR, dB, clamp, mk, gain, add, rms, peak, eq, curve, loud, match, comp, dirt, wet, reverb, echo, pan, far, song, SONGS };
+const api = { SR, dB, clamp, mk, gain, add, rms, peak, eq, curve, loud, match, comp, dirt, wet, reverb, echo, limit, pan, far, farRoom, phone, song, SONGS };
 if (typeof module != 'undefined') module.exports = api; else G.DSP = api;
 })(this);
